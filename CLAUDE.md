@@ -1,111 +1,112 @@
----
-description: Use Bun instead of Node.js, npm, pnpm, or vite.
-globs: "*.ts, *.tsx, *.html, *.css, *.js, *.jsx, package.json"
-alwaysApply: false
----
+# CLAUDE.md
 
-Default to using Bun instead of Node.js.
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-- Use `bun <file>` instead of `node <file>` or `ts-node <file>`
-- Use `bun test` instead of `jest` or `vitest`
-- Use `bun build <file.html|file.ts|file.css>` instead of `webpack` or `esbuild`
-- Use `bun install` instead of `npm install` or `yarn install` or `pnpm install`
-- Use `bun run <script>` instead of `npm run <script>` or `yarn run <script>` or `pnpm run <script>`
-- Use `bunx <package> <command>` instead of `npx <package> <command>`
-- Bun automatically loads .env, so don't use dotenv.
+## Quick Start
 
-## APIs
+```bash
+# Install dependencies
+bun install
 
-- `Bun.serve()` supports WebSockets, HTTPS, and routes. Don't use `express`.
-- `bun:sqlite` for SQLite. Don't use `better-sqlite3`.
-- `Bun.redis` for Redis. Don't use `ioredis`.
-- `Bun.sql` for Postgres. Don't use `pg` or `postgres.js`.
-- `WebSocket` is built-in. Don't use `ws`.
-- Prefer `Bun.file` over `node:fs`'s readFile/writeFile
-- Bun.$`ls` instead of execa.
-
-## Testing
-
-Use `bun test` to run tests.
-
-```ts#index.test.ts
-import { test, expect } from "bun:test";
-
-test("hello world", () => {
-  expect(1).toBe(1);
-});
+# Run the CLI
+bun start                              # Show help
+bun run canvas/src/cli.ts show demo   # Display a demo canvas
+bun run canvas/src/cli.ts spawn demo  # Spawn demo canvas in new tmux pane
 ```
 
-## Frontend
+## Project Overview
 
-Use HTML imports with `Bun.serve()`. Don't use `vite`. HTML imports fully support React, CSS, Tailwind.
+Claude Canvas is a TUI (terminal UI) toolkit that enables Claude Code to display interactive terminal-based canvases. These canvases render in tmux split panes and communicate with Claude via Unix domain sockets, allowing Claude to spawn interactive interfaces for emails, calendars, flight bookings, and more.
 
-Server:
+**Current canvases:**
+- **Document**: Email, markdown documents with text selection and editing
+- **Calendar**: Month/week view with meeting scheduling and selection
+- **Flight**: Interactive flight booking with seat maps and route selection
 
-```ts#index.ts
-import index from "./index.html"
+## Architecture
 
-Bun.serve({
-  routes: {
-    "/": index,
-    "/api/users/:id": {
-      GET: (req) => {
-        return new Response(JSON.stringify({ id: req.params.id }));
-      },
-    },
-  },
-  // optional websocket support
-  websocket: {
-    open: (ws) => {
-      ws.send("Hello, world!");
-    },
-    message: (ws, message) => {
-      ws.send(message);
-    },
-    close: (ws) => {
-      // handle close
-    }
-  },
-  development: {
-    hmr: true,
-    console: true,
-  }
-})
-```
+### Workspace Structure
+The root `package.json` is a monorepo that manages the `canvas/` workspace:
+- Dependencies in root `package.json` are inherited by the canvas workspace
+- Canvas-specific scripts are in `canvas/package.json`
 
-HTML files can import .tsx, .jsx or .js files directly and Bun's bundler will transpile & bundle automatically. `<link>` tags can point to stylesheets and Bun's CSS bundler will bundle.
+### Core Flow
+1. **CLI** (`canvas/src/cli.ts`) — Command parser using commander.js
+   - `show` command: Display canvas in current terminal
+   - `spawn` command: Launch canvas in new tmux pane
+   - `update <id>` command: Send IPC messages to running canvas
+   - `selection <id>` / `content <id>` commands: Query canvas state
 
-```html#index.html
-<html>
-  <body>
-    <h1>Hello, world!</h1>
-    <script type="module" src="./frontend.tsx"></script>
-  </body>
-</html>
-```
+2. **Canvas Rendering** (`canvas/src/canvases/`) — React components rendered with Ink (TUI framework)
+   - Each canvas type (calendar, document, flight) is a React component
+   - Components use Ink primitives for terminal rendering (text, boxes, containers)
+   - Ink automatically handles reflows and responsive terminal UI
 
-With the following `frontend.tsx`:
+3. **Scenarios** (`canvas/src/scenarios/`) — Interaction modes for each canvas
+   - Each canvas can support multiple scenarios (display, edit, booking, etc.)
+   - Scenarios define keyboard interactions and state transitions
+   - Examples: `meeting-picker` scenario for calendar, `email-preview` for documents
 
-```tsx#frontend.tsx
-import React from "react";
-import { createRoot } from "react-dom/client";
+4. **IPC Communication** (`canvas/src/ipc/`) — Bidirectional socket-based messaging
+   - Sockets located at `/tmp/canvas-{id}.sock`
+   - Canvas → Claude: ready, selected, cancelled, content, selection, error
+   - Claude → Canvas: update, close, getSelection, getContent, ping
 
-// import .css files directly and it works
-import './index.css';
+### Adding a New Canvas Type
 
-const root = createRoot(document.body);
+1. **Create canvas component** (`canvas/src/canvases/mycanvas.tsx`)
+   - Export a React component that accepts props: `id`, `config`, `socketPath`, `scenario`
+   - Use the `useIpc` hook for IPC server setup
 
-export default function Frontend() {
-  return <h1>Hello, world!</h1>;
-}
+2. **Register in renderer** (`canvas/src/canvases/index.tsx`)
+   - Add case to `renderCanvas()` switch statement
+   - Import component and define its config type
 
-root.render(<Frontend />);
-```
+3. **Create scenarios** (`canvas/src/scenarios/`)
+   - Define scenario files that specify keyboard interactions
+   - Register in `canvas/src/scenarios/registry.ts`
 
-Then, run index.ts
+4. **Add CLI routing** (`canvas/src/cli.ts`)
+   - CLI already dynamically dispatches to `renderCanvas(kind, ...)`
+   - Scenarios are passed via `--scenario` option
 
-```sh
-bun --hot ./index.ts
-```
+## IPC Protocol
 
-For more information, read the Bun API docs in `node_modules/bun-types/docs/**.mdx`.
+Complete message types are defined in `canvas/src/ipc/types.ts`:
+
+**Canvas → Claude:**
+- `{ type: "ready", scenario: string }` — Canvas initialized, ready for input
+- `{ type: "selected", data: unknown }` — User selected/confirmed something
+- `{ type: "cancelled", reason?: string }` — User cancelled operation
+- `{ type: "selection", data: { selectedText, startOffset, endOffset } | null }` — Text selection response
+- `{ type: "content", data: { content, cursorPosition } }` — Document content response
+- `{ type: "error", message: string }` — Canvas error occurred
+
+**Claude → Canvas:**
+- `{ type: "update", config: unknown }` — Update canvas configuration
+- `{ type: "close" }` — Close canvas gracefully
+- `{ type: "getSelection" }` — Query current text selection
+- `{ type: "getContent" }` — Query current document content
+- `{ type: "ping" }` — Health check
+
+## Key Dependencies
+
+- **Bun** — Runtime and build tool (not Node.js)
+- **Ink** (`^6.6.0`) — React renderer for terminal UIs
+- **Commander** (`^14.0.2`) — CLI argument parsing
+- **React** (`^19.2.7`) — Component framework (peer dependency)
+
+## Development Notes
+
+- All code uses Bun's runtime features (no Node.js compatibility layer needed)
+- Canvases are React components rendered to terminal, not HTML
+- Ink's box/text components automatically handle terminal width/height constraints
+- Keyboard input is captured by Ink's key handler in the root component
+- Terminal detection (`canvas/src/terminal.ts`) determines if tmux is available for spawning
+
+## Monorepo Details
+
+- Root `package.json` has `"workspaces": ["canvas"]`
+- Run `bun install` in root to install all dependencies
+- Canvas-specific scripts use `bun run canvas/src/cli.ts`
+- Both root and canvas have `tsconfig.json` for type checking
